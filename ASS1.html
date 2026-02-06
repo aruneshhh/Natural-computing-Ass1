@@ -1,94 +1,503 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>Red obstacles, migrating blue cell</title>
-<style>
-  body { font-family: "HelveticaNeue-Light", sans-serif; padding: 15px; }
-</style>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Migrating Blue Cells - Interactive</title>
+    <style>
+      body {
+        font-family: "HelveticaNeue-Light", sans-serif;
+        margin: 0;
+        padding: 0;
+        min-height: 100vh;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+      }
+      #controls-column {
+        position: fixed;
+        left: 15px;
+        top: 15px;
+        width: 350px;
+        background: #f9f9f9;
+        padding: 15px;
+        border-radius: 8px;
+        border: 1px solid #ddd;
+        max-height: calc(100vh - 30px);
+        overflow-y: auto;
+        z-index: 100;
+      }
+      #simulation-column {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      h1 {
+        font-size: 1.5em;
+        margin-top: 0;
+      }
+      h3 {
+        margin: 15px 0 5px 0;
+        border-bottom: 1px solid #ccc;
+        padding-bottom: 5px;
+        font-size: 1.1em;
+      }
 
-<script src="../artistoo_minimal/build/artistoo.js"></script>
-<script>
-"use strict"
+      .control-group {
+        margin-bottom: 10px;
+        display: flex;
+        flex-direction: column;
+      }
+      .control-group label {
+        font-size: 0.9em;
+        font-weight: bold;
+        display: flex;
+        justify-content: space-between;
+      }
+      .control-group input[type="range"] {
+        width: 100%;
+      }
+      .val-display {
+        font-weight: normal;
+        color: #666;
+      }
 
-let config = {
-    ndim : 2,
-    field_size : [150, 150], // Made slightly larger to see more flow
+      .main-actions {
+        position: sticky;
+        top: 0;
+        background: #f9f9f9;
+        padding-bottom: 10px;
+        border-bottom: 2px solid #ddd;
+        z-index: 10;
+        margin-bottom: 15px;
+      }
+      button {
+        padding: 8px 12px;
+        cursor: pointer;
+        font-size: 1em;
+        width: 100%;
+        margin-bottom: 5px;
+      }
+      #btnSave {
+        background-color: #4caf50;
+        color: white;
+        border: none;
+      }
+      #btnSave:disabled {
+        background-color: #ccc;
+      }
+      #btnRun {
+        background-color: #2196f3;
+        color: white;
+        border: none;
+      }
 
-    conf : {
-        T : 20, 
-        
-        // Adhesion [ Background, Obstacle(1), Cell(2) ]
-        // High numbers (500) = repulsion or neutral. Low numbers (0-20) = attraction.
-        J : [
-            [0,  20,  20],
-            [20, 500, 500], // Obstacles repel each other and cells (act like walls)
-            [20, 500,  10]  // Cells stick to each other (10), repel obstacles (500)
-        ],
+      canvas {
+        border: 1px solid #ccc;
+        box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.1);
+        max-width: 100%;
+        height: auto;
+        display: block;
+      }
+    </style>
+    <script src="https://cdn.jsdelivr.net/gh/ingewortel/artistoo@1.2.0/build/artistoo.js"></script>
+    <script>
+      "use strict";
 
-        // Volume: Obstacle (1) is half size of Cell (2)
-        V        : [0, 250, 500],     
-        LAMBDA_V : [0, 200, 30],      // Obstacles: High rigidity (200). Cells: Normal (30).
-        
-        // Perimeter
-        P        : [0, 60, 240],
-        LAMBDA_P : [0, 200, 2],       // Obstacles: Very stiff (200). Cells: Loose/Flexible (2).
-        
-        // Activity (Migration)
-        LAMBDA_ACT : [0, 0, 300],    // Obstacles: 0 (Static). Cells: High (Migrating).
-        MAX_ACT    : [0, 0, 40],     
-        ACT_MEAN   : "geometric"
-    },
+      let sim,
+        time = 0;
+      let isRunning = false;
+      let loggedData = [];
+      let config = {};
 
-    simsettings : {
-        NRCELLS     : [0, 0], // We seed manually in initialize()
-        RUNTIME     : 10000,
-        CANVASCOLOR : "eaecef",
-        CELLCOLOR   : ["AA0000", "0000FF"], // Dark Red Obstacles, Blue Cells
-        SHOWBORDERS : [true, true],
-        zoom        : 3
-    }
-}
+      function updateConfigFromUI() {
+        // Read values from UI
+        const steps =
+          parseInt(document.getElementById("inpSteps").value) || 1000;
+        const cellCount = parseInt(
+          document.getElementById("inpCellCount").value,
+        );
+        const obstacleSpacing = parseInt(
+          document.getElementById("inpObstacleSpacing").value,
+        );
 
-let sim
+        // Lambda / Hamiltonian params
+        const lambdaV = parseInt(document.getElementById("inpLambdaV").value);
+        const targetV = parseInt(document.getElementById("inpTargetV").value);
+        const lambdaP = parseInt(document.getElementById("inpLambdaP").value);
+        const targetP = parseInt(document.getElementById("inpTargetP").value);
+        const lambdaAct = parseInt(
+          document.getElementById("inpLambdaAct").value,
+        );
+        const maxAct = parseInt(document.getElementById("inpMaxAct").value);
+        const jCellCell = parseInt(
+          document.getElementById("inpJCellCell").value,
+        );
+        const jCellObs = parseInt(document.getElementById("inpJCellObs").value);
 
-function initialize(){
-    sim = new CPM.Simulation( config )
-    sim.addCanvas()
-    sim.addGridManipulator() 
-    sim.C.reset()
+        config = {
+          ndim: 2,
+          field_size: [150, 150],
+          conf: {
+            T: 20,
+            // [Background, Obstacle(1), Cell(2)]
+            J: [
+              [0, 20, 20],
+              [20, 500, jCellObs],
+              [20, jCellObs, jCellCell],
+            ],
+            V: [0, 250, targetV],
+            LAMBDA_V: [0, 200, lambdaV],
+            P: [0, 60, targetP],
+            LAMBDA_P: [0, 200, lambdaP],
 
-    // PLACING RED OBSTACLES IN A REGULAR GRID
-    for( let x = 20; x < config.field_size[0]; x += 35 ){
-        for( let y = 20; y < config.field_size[1]; y += 35 ){
-            sim.gm.seedCellAt( 1, [x, y] )
+            LAMBDA_ACT: [0, 0, lambdaAct],
+            MAX_ACT: [0, 0, maxAct],
+            ACT_MEAN: "geometric",
+          },
+          simsettings: {
+            NRCELLS: [0, 0], // Manual seeding
+            RUNTIME: steps,
+            CANVASCOLOR: "eaecef",
+            CELLCOLOR: ["AA0000", "0000FF"],
+            SHOWBORDERS: [true, true],
+            zoom: 3,
+          },
+        };
+
+        return { cellCount, obstacleSpacing, steps };
+      }
+
+      function initialize() {
+        if (isRunning) toggleRun(); // Stop if running
+
+        const params = updateConfigFromUI();
+
+        // Check if simulation exists and destroy/clear it?
+        // Artistoo doesn't have a clean destroy, but we can just remove canvas and overwrite variable.
+        const oldCanvas = document.querySelector("canvas");
+        if (oldCanvas) oldCanvas.remove();
+
+        sim = new CPM.Simulation(config);
+        sim.addCanvas();
+
+        // Move the canvas to the simulation column for centering
+        const canvas = document.querySelector("canvas");
+        const simColumn = document.getElementById("simulation-column");
+        if (canvas && simColumn) {
+          simColumn.appendChild(canvas);
         }
-    }
 
-    // FILL THE REST WITH MIGRATING Blue CELLS 
-    let cells_placed = 0
-    for( let i = 0; i < 150; i++ ){
-        // Random x, y
-        let rx = Math.floor(Math.random() * config.field_size[0])
-        let ry = Math.floor(Math.random() * config.field_size[1])
-        if( sim.gm.seedCellAt( 2, [rx, ry] ) > 0 ){
-            cells_placed++
+        sim.addGridManipulator();
+        sim.C.reset();
+
+        // 1. Place Red Obstacles
+        // Use spacing from UI
+        if (params.obstacleSpacing > 0) {
+          for (
+            let x = 0;
+            x < config.field_size[0];
+            x += params.obstacleSpacing
+          ) {
+            for (
+              let y = 0;
+              y < config.field_size[1];
+              y += params.obstacleSpacing
+            ) {
+              sim.gm.seedCellAt(1, [x, y]);
+            }
+          }
         }
-    }
-    
-    console.log(`Initialized with Grid of Obstacles and ${cells_placed} Blue Cells.`)
-    step()
-}
 
-function step(){
-    sim.step()
-    requestAnimationFrame(step)
-}
-</script>
+        // 2. Place Blue Migrating Cells
+        let cells_placed = 0;
+        let attempts = 0;
+        while (
+          cells_placed < params.cellCount &&
+          attempts < params.cellCount * 10
+        ) {
+          let rx = Math.floor(Math.random() * config.field_size[0]);
+          let ry = Math.floor(Math.random() * config.field_size[1]);
+          // Try to place a cell (kind 2)
+          if (sim.gm.seedCellAt(2, [rx, ry]) > 0) {
+            cells_placed++;
+          }
+          attempts++;
+        }
 
-</head>
-<body onload="initialize()">
-<h1>Migrating Blue Cell</h1>
-<p></p>
-</body>
+        console.log(`Initialized with params:`, params);
+
+        // Reset state
+        time = 0;
+        loggedData = ["Time\tCellID\tX\tY"];
+        document.getElementById("btnSave").disabled = true;
+        document.getElementById("status").innerText =
+          `Ready (Step 0/${params.steps})`;
+
+        // Draw initial state
+        sim.drawCanvas();
+      }
+
+      function toggleRun() {
+        if (isRunning) {
+          isRunning = false;
+          document.getElementById("btnRun").innerText = "Start Simulation";
+        } else {
+          // Check if we reached the end
+          const steps = parseInt(document.getElementById("inpSteps").value);
+          if (time >= steps) {
+            // Restart if finished
+            initialize();
+          }
+
+          isRunning = true;
+          document.getElementById("btnRun").innerText = "Pause Simulation";
+          step();
+        }
+      }
+
+      function step() {
+        if (!isRunning) return;
+
+        const maxSteps = parseInt(document.getElementById("inpSteps").value);
+
+        sim.step();
+        time++;
+
+        // Log stats
+        const centroids = sim.C.getStat(CPM.Centroids);
+        for (let cid of sim.C.cellIDs()) {
+          if (sim.C.cellKind(cid) === 2) {
+            let p = centroids[cid];
+            if (p)
+              loggedData.push(
+                `${time}\t${cid}\t${p[0].toFixed(2)}\t${p[1].toFixed(2)}`,
+              );
+          }
+        }
+
+        // Update UI
+        if (time % 10 === 0) {
+          document.getElementById("status").innerText =
+            `Step: ${time} / ${maxSteps}`;
+        }
+
+        if (time < maxSteps) {
+          requestAnimationFrame(step);
+        } else {
+          isRunning = false;
+          document.getElementById("btnRun").innerText = "Finished";
+          document.getElementById("status").innerText =
+            `Finished ${time} steps.`;
+          document.getElementById("btnSave").disabled = false;
+        }
+      }
+
+      function downloadResults() {
+        const blob = new Blob([loggedData.join("\n")], { type: "text/plain" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "simulation_data.txt";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
+      // UI Helpers
+      function syncLabel(input) {
+        document.getElementById("val-" + input.id).innerText = input.value;
+      }
+    </script>
+  </head>
+  <body onload="initialize()">
+    <div id="controls-column">
+      <div class="main-actions">
+        <h1>Configuration</h1>
+        <button id="btnRun" onclick="toggleRun()">Start Simulation</button>
+        <button onclick="initialize()">Reset / Apply Changes</button>
+        <button id="btnSave" onclick="downloadResults()" disabled>
+          Save Results
+        </button>
+        <div id="status" style="margin-top: 10px; font-weight: bold">
+          Initializing...
+        </div>
+      </div>
+
+      <h3>General</h3>
+      <div class="control-group">
+        <label
+          >Simulation Steps
+          <span class="val-display" id="val-inpSteps">1000</span></label
+        >
+        <input
+          type="range"
+          id="inpSteps"
+          min="100"
+          max="5000"
+          step="100"
+          value="1000"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Blue Cell Count
+          <span class="val-display" id="val-inpCellCount">150</span></label
+        >
+        <input
+          type="range"
+          id="inpCellCount"
+          min="1"
+          max="500"
+          value="150"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Obstacle Spacing
+          <span class="val-display" id="val-inpObstacleSpacing">10</span></label
+        >
+        <input
+          type="range"
+          id="inpObstacleSpacing"
+          min="5"
+          max="50"
+          value="10"
+          oninput="syncLabel(this)"
+        />
+        <small style="color: #777">Lower = Denser obstacles</small>
+      </div>
+
+      <h3>Cell Properties (Blue)</h3>
+
+      <div class="control-group">
+        <label
+          >Target Volume (V)
+          <span class="val-display" id="val-inpTargetV">500</span></label
+        >
+        <input
+          type="range"
+          id="inpTargetV"
+          min="100"
+          max="1000"
+          step="10"
+          value="500"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Volume Constraint (&lambda;<sub>V</sub>)
+          <span class="val-display" id="val-inpLambdaV">30</span></label
+        >
+        <input
+          type="range"
+          id="inpLambdaV"
+          min="0"
+          max="200"
+          value="30"
+          oninput="syncLabel(this)"
+        />
+      </div>
+
+      <div class="control-group">
+        <label
+          >Target Perimeter (P)
+          <span class="val-display" id="val-inpTargetP">240</span></label
+        >
+        <input
+          type="range"
+          id="inpTargetP"
+          min="50"
+          max="500"
+          step="10"
+          value="240"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Perimeter Constraint (&lambda;<sub>P</sub>)
+          <span class="val-display" id="val-inpLambdaP">2</span></label
+        >
+        <input
+          type="range"
+          id="inpLambdaP"
+          min="0"
+          max="50"
+          step="1"
+          value="2"
+          oninput="syncLabel(this)"
+        />
+      </div>
+
+      <div class="control-group">
+        <label
+          >Max Activity (Max<sub>Act</sub>)
+          <span class="val-display" id="val-inpMaxAct">40</span></label
+        >
+        <input
+          type="range"
+          id="inpMaxAct"
+          min="0"
+          max="100"
+          value="40"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Activity Strength (&lambda;<sub>Act</sub>)
+          <span class="val-display" id="val-inpLambdaAct">300</span></label
+        >
+        <input
+          type="range"
+          id="inpLambdaAct"
+          min="0"
+          max="1000"
+          step="10"
+          value="300"
+          oninput="syncLabel(this)"
+        />
+      </div>
+
+      <h3>Adhesion (J)</h3>
+      <div class="control-group">
+        <label
+          >Cell - Cell
+          <span class="val-display" id="val-inpJCellCell">10</span></label
+        >
+        <input
+          type="range"
+          id="inpJCellCell"
+          min="0"
+          max="100"
+          value="10"
+          oninput="syncLabel(this)"
+        />
+      </div>
+      <div class="control-group">
+        <label
+          >Cell - Obstacle
+          <span class="val-display" id="val-inpJCellObs">500</span></label
+        >
+        <input
+          type="range"
+          id="inpJCellObs"
+          min="0"
+          max="1000"
+          step="10"
+          value="500"
+          oninput="syncLabel(this)"
+        />
+      </div>
+    </div>
+
+    <div id="simulation-column">
+      <!-- Canvas appends here -->
+    </div>
+  </body>
 </html>
